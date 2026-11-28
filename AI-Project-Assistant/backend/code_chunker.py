@@ -6,7 +6,7 @@ import re
 # --------------------------------------------------
 # Detect file type and programming language
 # --------------------------------------------------
-
+#Something
 def detect_file_type(file_path):
 
     filename = os.path.basename(file_path).lower()
