@@ -1,0 +1,125 @@
+
+import requests
+import chromadb
+import hashlib
+
+from pathlib import Path
+
+
+# Ollama configuration
+OLLAMA_URL = "http://localhost:11434/api/embed"
+EMBEDDING_MODEL = "nomic-embed-text"
+
+# Persistent ChromaDB storage
+DB_PATH = Path(__file__).resolve().parent.parent / "chroma_db"
+
+client = chromadb.PersistentClient(
+    path=str(DB_PATH)
+)
+
+# Create or retrieve collection
+collection = client.get_or_create_collection(
+    name="project_code_chunks",
+    metadata={"description": "AI Project Assistant code embeddings"}
+)
+
+
+# Generate embeddings using Ollama
+def generate_embeddings(texts):
+
+    response = requests.post(
+        OLLAMA_URL,
+        json={
+            "model": EMBEDDING_MODEL,
+            "input": texts
+        },
+        timeout=300
+    )
+
+    response.raise_for_status()
+
+    return response.json()["embeddings"]
+
+
+# Store repository chunks in ChromaDB
+
+def store_chunks(chunks, repository):
+
+    if not chunks:
+        return 0
+
+    batch_size = 32
+
+    # STEP 1: Generate all embeddings first.
+    # This avoids deleting existing data if embedding generation fails.
+
+    prepared_batches = []
+
+    for start in range(0, len(chunks), batch_size):
+
+        batch = chunks[start:start + batch_size]
+
+        documents = [
+            item["content"] for item in batch
+        ]
+
+        embeddings = generate_embeddings(documents)
+
+        ids = []
+        metadatas = []
+
+        for item in batch:
+
+            unique_text = (
+                f"{repository}:"
+                f"{item['file_path']}:"
+                f"{item['chunk_index']}:"
+                f"{item.get('function_name', 'module')}:"
+                f"{item['content']}"
+            )
+
+            chunk_id = hashlib.sha256(
+                unique_text.encode("utf-8")
+            ).hexdigest()
+
+            ids.append(chunk_id)
+
+            metadatas.append({
+                "repository": repository,
+                "file_path": item["file_path"],
+                "chunk_index": item["chunk_index"],
+                "language": item["language"],
+                "file_type": item["file_type"],
+                "file_role": item["file_role"],
+                "function_name": item.get("function_name", "module")
+            })
+
+        prepared_batches.append({
+            "ids": ids,
+            "documents": documents,
+            "embeddings": embeddings,
+            "metadatas": metadatas
+        })
+
+    # STEP 2: Remove outdated chunks for this repository only.
+
+    collection.delete(
+        where={"repository": repository}
+    )
+
+    # STEP 3: Store the new chunks.
+
+    stored_count = 0
+
+    for batch in prepared_batches:
+
+        collection.upsert(
+            ids=batch["ids"],
+            documents=batch["documents"],
+            embeddings=batch["embeddings"],
+            metadatas=batch["metadatas"]
+        )
+
+        stored_count += len(batch["ids"])
+
+    return stored_count

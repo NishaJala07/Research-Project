@@ -1,0 +1,209 @@
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+from typing import List
+from backend.github_loader import load_github_repository
+from backend.code_analyzer import analyze_project
+from backend.code_chunker import chunk_repository_files
+from backend.vector_store import store_chunks
+from backend.retriever import search_code
+from backend.answer_generator import generate_answer
+import traceback
+import requests
+
+app = FastAPI(
+    title="AI Project Assistant",
+    description="An AI assistant that understands software projects",
+    version="1.0"
+)
+
+OLLAMA_URL = "http://localhost:11434/api/chat"
+MODEL_NAME = "qwen3:4b"
+
+
+class QuestionRequest(BaseModel):
+    question: str
+class RepositoryRequest(BaseModel):
+    repo_url: str
+# -----------------------------------------
+# Conversational Memory Model
+# -----------------------------------------
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+class SearchRequest(BaseModel):
+    question: str
+    repository: str
+    top_k: int = 5
+    history: List[ChatMessage] = Field(default_factory=list)
+
+@app.get("/")
+def home():
+    return {
+        "message": "Welcome to AI Project Assistant!"
+    }
+
+
+@app.get("/health")
+def health_check():
+    return {
+        "status": "Backend is running",
+        "model": MODEL_NAME
+    }
+
+
+@app.post("/ask")
+def ask_question(request: QuestionRequest):
+
+    try:
+        response = requests.post(
+            OLLAMA_URL,
+            json={
+                "model": MODEL_NAME,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": request.question
+                    }
+                ],
+                "stream": False
+            },
+            timeout=600
+        )
+
+        response.raise_for_status()
+
+        result = response.json()
+
+        return {
+            "question": request.question,
+            "answer": result["message"]["content"]
+        }
+
+    except requests.exceptions.RequestException as error:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not connect to Ollama: {error}"
+        )
+@app.post("/analyze-repo")
+def analyze_repository(request: RepositoryRequest):
+
+    try:
+        result = load_github_repository(request.repo_url)
+        analysis = analyze_project(result["files"])
+        chunks = chunk_repository_files(result["files"])
+        stored_count = store_chunks(
+            chunks,
+             result["repository"]
+        )
+        return {
+            "message": "Repository fetched successfully!",
+            "repository": result["repository"],
+            "description": result["description"],
+            "default_branch": result["default_branch"],
+            "total_files_found": result["total_files_found"],
+            "files_downloaded": result["files_downloaded"],
+            "files_skipped": result["files_skipped"],
+            "project_analysis": analysis,
+            "total_chunks": len(chunks),
+            "chunk_preview": chunks[:3],
+            "total_chunks": len(chunks),
+            "chunks_stored": stored_count,
+            "file_names": list(result["files"].keys())
+        }
+
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+    except Exception as e:
+        print("\n========== REPOSITORY INDEXING ERROR ==========")
+        print("Error:", repr(e))
+        traceback.print_exc()
+        print("================================================")
+
+        raise HTTPException(
+            status_code=502,
+            detail=str(e)
+    )
+    
+
+@app.post("/search-code")
+
+@app.post("/search-code")
+def search_repository(request: SearchRequest):
+
+    try:
+        # STEP 1: Retrieve relevant code chunks using RAG
+        results = search_code(
+            query=request.question,
+            repository=request.repository,
+            top_k=request.top_k
+        )
+
+        # STEP 2: Check whether relevant code was found
+        if not results:
+            return {
+                "question": request.question,
+                "repository": request.repository,
+                "results_found": 0,
+                "answer": (
+                    "I could not find relevant code in this repository "
+                    "to answer your question. Try re-indexing the repository "
+                    "or asking a more specific question."
+                ),
+                "sources": []
+            }
+
+        # STEP 3: Prepare retrieved code as context
+        context_parts = []
+
+        for index, chunk in enumerate(results, start=1):
+
+            context_parts.append(
+                f"""
+                SOURCE {index}
+                File: {chunk.get('file_path', 'Unknown')}
+                Role: {chunk.get('file_role', 'Unknown')}
+                Language: {chunk.get('language', 'Unknown')}
+                Code:{chunk.get('content', '')}
+                """
+                )
+
+        context = "\n\n".join(context_parts)
+
+        # STEP 4: Generate an answer using Ollama
+        answer = generate_answer(
+            question=request.question,
+            context=context
+        )
+
+        # STEP 5: Collect source file names
+        sources = list(
+            dict.fromkeys(
+                chunk.get("file_path", "Unknown")
+                for chunk in results
+            )
+        )
+
+        # STEP 6: Return the final response
+        return {
+            "question": request.question,
+            "repository": request.repository,
+            "results_found": len(results),
+            "answer": answer,
+            "sources": sources
+        }
+
+    except requests.exceptions.RequestException as error:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not generate answer using Ollama: {error}"
+        )
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error while processing question: {str(error)}"
+        )
