@@ -25,15 +25,15 @@ search_cache_lock = RLock()
 def is_technology_question(question: str) -> bool:
     """Return True when the question asks about the project's tech stack."""
     patterns = (
-        r"\\btechnolog(?:y|ies)\\b",
-        r"\\bframeworks?\\b",
-        r"\\btech(?:nology)? stack\\b",
-        r"\\blibraries\\b",
-        r"\\bdependencies\\b",
-        r"\\bpackages\\b",
-        r"\\bprogramming languages?\\b",
-        r"\\btools used\\b",
-        r"\\bbuilt with\\b",
+        r"\btechnolog(?:y|ies)\b",
+        r"\bframeworks?\b",
+        r"\btech(?:nology)? stack\b",
+        r"\blibraries\b",
+        r"\bdependencies\b",
+        r"\bpackages\b",
+        r"\bprogramming languages?\b",
+        r"\btools used\b",
+        r"\bbuilt with\b",
     )
     q = question.lower()
     return any(re.search(pattern, q) for pattern in patterns)
@@ -76,7 +76,7 @@ def build_retrieval_query(question: str, history: Optional[list] = None) -> str:
         return current
 
     referential = re.search(
-        r"\\b(it|that|this|those|these|there|same|above|which file|what about)\\b",
+        r"\b(it|that|this|those|these|there|same|above|which file|what about)\b",
         current,
         flags=re.IGNORECASE,
     )
@@ -94,7 +94,7 @@ def build_retrieval_query(question: str, history: Optional[list] = None) -> str:
     if not previous_user_question or previous_user_question == current:
         return current
 
-    return f"Previous topic: {previous_user_question}\\nFollow-up question: {current}"
+    return f"Previous topic: {previous_user_question}\nFollow-up question: {current}"
 
 
 def get_relevant_roles(question: str) -> List[str]:
@@ -182,7 +182,7 @@ def calculate_function_priority(question: str, metadata: Dict[str, Any]) -> floa
         return 0.0
 
     # Split camelCase before tokenizing; snake_case is split by the regex.
-    normalized_name = re.sub(r"([a-z])([A-Z])", r"\\1 \\2", function_name)
+    normalized_name = re.sub(r"([a-z])([A-Z])", r"\1 \2", function_name)
     function_words = {
         _normalize_word(word)
         for word in re.findall(r"[a-zA-Z0-9]+", normalized_name.lower())
@@ -251,6 +251,12 @@ def calculate_file_priority(question: str, metadata: Dict[str, Any]) -> float:
 
         if filename in {"readme.md", "requirements.txt"}:
             priority += 0.15
+
+        if filename in {
+            "main.py", "app.py", "vector_store.py",
+            "llm_service.py", "answer_generator.py",
+        } or file_path.endswith("/frontend/app.py"):
+            priority += 0.32
 
         if file_role in {"configuration", "documentation"}:
             priority += 0.12
@@ -333,14 +339,16 @@ def run_semantic_search(
 
 def get_technology_file_chunks(
     repository: str,
-    max_chunks: int = 16,
+    max_chunks: int = 24,
 ) -> List[Dict[str, Any]]:
-    """Fetch already-indexed dependency manifests and project documentation."""
+    """Fetch indexed manifests, documentation, and key application files."""
     important_files = {
         "package.json", "requirements.txt", "pyproject.toml", "pipfile",
         "pom.xml", "build.gradle", "build.gradle.kts", "cargo.toml",
         "go.mod", "composer.json", "pubspec.yaml", "gemfile",
         "dockerfile", "docker-compose.yml", "readme.md",
+        "main.py", "app.py", "vector_store.py", "llm_service.py",
+        "answer_generator.py",
     }
 
     results = collection.get(
@@ -350,17 +358,20 @@ def get_technology_file_chunks(
 
     documents = results.get("documents", []) or []
     metadatas = results.get("metadatas", []) or []
-    chunks = []
+    chunks_by_file: Dict[str, List[Dict[str, Any]]] = {}
 
     for document, metadata in zip(documents, metadatas):
         metadata = metadata or {}
         file_path = metadata.get("file_path", "").replace("\\\\", "/")
-        filename = file_path.rsplit("/", 1)[-1].lower()
+        normalized_path = file_path.lower()
+        filename = normalized_path.rsplit("/", 1)[-1]
 
-        if filename not in important_files:
+        # Include the Streamlit frontend entry point without selecting every app.py.
+        is_frontend_entry = normalized_path.endswith("/frontend/app.py")
+        if filename not in important_files and not is_frontend_entry:
             continue
 
-        chunks.append({
+        chunk = {
             "content": document or "",
             "file_path": file_path,
             "chunk_index": metadata.get("chunk_index", 0),
@@ -368,18 +379,50 @@ def get_technology_file_chunks(
             "language": metadata.get("language", "Unknown"),
             "file_type": metadata.get("file_type", "other"),
             "file_role": metadata.get("file_role", "configuration"),
-            # Directly selected manifest chunks are still reranked below.
             "distance": 0.0,
             "metadata": metadata,
-        })
+        }
+        chunks_by_file.setdefault(file_path, []).append(chunk)
 
-    # Keep chunks from different manifests represented and cap context growth.
-    chunks.sort(key=lambda item: (
-        item["file_path"].lower(),
-        item["chunk_index"],
-    ))
-    return chunks[:max_chunks]
+    # Prefer dependency manifests and project documentation, while also
+    # reserving space for the real backend, vector store, and frontend files.
+    file_order = (
+        "requirements.txt", "pyproject.toml", "package.json",
+        "readme.md", "main.py", "vector_store.py",
+        "llm_service.py", "answer_generator.py", "app.py",
+    )
 
+    def file_rank(path: str) -> tuple:
+        normalized = path.lower().replace("\\\\", "/")
+        filename = normalized.rsplit("/", 1)[-1]
+        if normalized.endswith("/frontend/app.py"):
+            return (8, normalized)
+        try:
+            return (file_order.index(filename), normalized)
+        except ValueError:
+            return (len(file_order), normalized)
+
+    ordered_files = sorted(chunks_by_file, key=file_rank)
+    for file_chunks in chunks_by_file.values():
+        file_chunks.sort(key=lambda item: item["chunk_index"])
+
+    # Round-robin chunks across files to preserve evidence diversity.
+    selected = []
+    chunk_index = 0
+    while len(selected) < max_chunks:
+        added = False
+        for path in ordered_files:
+            file_chunks = chunks_by_file[path]
+            if chunk_index < len(file_chunks):
+                selected.append(file_chunks[chunk_index])
+                added = True
+                if len(selected) >= max_chunks:
+                    break
+        if not added:
+            break
+        chunk_index += 1
+
+    return selected
 
 def get_database_file_chunks(
     repository: str,
