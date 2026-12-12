@@ -133,6 +133,7 @@ def _store(table, repository, branch, tree_sha, payload):
                 (MAX_REPOSITORY_ENTRIES,),
             )
 
+        print(f"{table.upper()}: SAVED TO SQLITE")
         return True
 
     except (sqlite3.Error, TypeError, ValueError) as error:
