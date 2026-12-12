@@ -1,7 +1,11 @@
 
 import os
 import base64
+import copy
 import requests
+from threading import RLock
+
+from cachetools import TTLCache
 
 from urllib.parse import urlparse, quote
 
@@ -16,6 +20,11 @@ GITHUB_RAW = "https://raw.githubusercontent.com"
 MAX_FILES = 200
 MAX_FILE_SIZE = 200_000
 MAX_DATA_FILE_SIZE = 50_000
+
+# Cache downloaded repository contents for 30 minutes.
+# A fresh commit SHA check ensures changed repositories are downloaded again.
+repository_cache = TTLCache(maxsize=20, ttl=1800)
+repository_cache_lock = RLock()
 
 # Optional GitHub token for higher API rate limits
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
@@ -328,6 +337,29 @@ def load_github_repository(repo_url):
     print(f"Loading repository: {owner}/{repo}")
     print(f"Default branch: {branch}")
 
+    # Check the latest commit so cached contents are invalidated when the
+    # default branch changes.
+    commit_response = requests.get(
+        f"{GITHUB_API}/repos/{owner}/{repo}/commits/{quote(branch, safe='')}",
+        headers=headers,
+        timeout=30
+    )
+    commit_response.raise_for_status()
+    commit_sha = commit_response.json()["sha"]
+
+    cache_key = (owner.lower(), repo.lower(), branch, commit_sha)
+
+    with repository_cache_lock:
+        cached_result = repository_cache.get(cache_key)
+
+    if cached_result is not None:
+        print("REPOSITORY CACHE: HIT")
+        cached_result = copy.deepcopy(cached_result)
+        cached_result["cache_hit"] = True
+        return cached_result
+
+    print("REPOSITORY CACHE: MISS")
+
     # Get complete repository tree
     tree_url = (
         f"{GITHUB_API}/repos/{owner}/{repo}/git/trees/"
@@ -432,13 +464,20 @@ def load_github_repository(repo_url):
     print(f"Files skipped: {skipped}")
 
     # Return repository details
-    return {
+    result = {
         "repository": f"{owner}/{repo}",
         "description": repo_info.get("description"),
         "default_branch": branch,
+        "commit_sha": commit_sha,
         "total_files_found": total_files_found,
         "files_downloaded": len(files),
         "files_skipped": skipped,
         "download_failures": download_failures,
-        "files": files
+        "files": files,
+        "cache_hit": False
     }
+
+    with repository_cache_lock:
+        repository_cache[cache_key] = copy.deepcopy(result)
+
+    return result
