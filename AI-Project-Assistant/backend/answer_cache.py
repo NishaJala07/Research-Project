@@ -135,6 +135,10 @@ def find_cached_answer(
     with semantic_answer_cache_lock:
         # First check the in-memory cache.
         for entry in semantic_answer_cache.values():
+            # A restored SQLite entry must keep its original expiry time.
+            if now - entry.get("created_at", now) >= CACHE_TTL_SECONDS:
+                continue
+
             if entry["repository"] != normalized_repository:
                 continue
 
