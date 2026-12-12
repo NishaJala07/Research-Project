@@ -5,6 +5,7 @@ import hashlib
 
 from pathlib import Path
 from cachetools import TTLCache
+from backend.embedding_cache import load_embedding, store_embedding
 
 
 # Ollama configuration
@@ -12,7 +13,7 @@ OLLAMA_URL = "http://localhost:11434/api/embed"
 EMBEDDING_MODEL = "nomic-embed-text"
 
 # Cache embeddings for 30 minutes (up to 10,000 text entries).
-# This cache is in-memory and is cleared when the backend restarts.
+# The SQLite cache keeps embeddings available after backend restarts.
 embedding_cache = TTLCache(maxsize=10000, ttl=1800)
 
 # Persistent ChromaDB storage
@@ -39,8 +40,9 @@ def generate_embeddings(texts):
     missing_texts = []
     missing_keys = []
     key_indexes = {}
+    sqlite_hits = 0
 
-    # Find cached embeddings and collect only unique missing texts.
+    # Check memory first, then SQLite, and collect unique cache misses.
     for index, text in enumerate(texts):
 
         cache_key = hashlib.sha256(
@@ -51,12 +53,27 @@ def generate_embeddings(texts):
             results[index] = embedding_cache[cache_key]
             continue
 
-        if cache_key not in key_indexes:
-            key_indexes[cache_key] = []
-            missing_keys.append(cache_key)
-            missing_texts.append(text)
+        if cache_key in key_indexes:
+            key_indexes[cache_key].append(index)
+            continue
 
-        key_indexes[cache_key].append(index)
+        cached_embedding = load_embedding(cache_key)
+
+        if cached_embedding is not None:
+            embedding_cache[cache_key] = cached_embedding
+            results[index] = cached_embedding
+            sqlite_hits += 1
+            continue
+
+        key_indexes[cache_key] = [index]
+        missing_keys.append(cache_key)
+        missing_texts.append(text)
+
+    if sqlite_hits:
+        print(f"EMBEDDING CACHE: HIT (SQLITE, {sqlite_hits} entries)")
+
+    if missing_texts:
+        print(f"EMBEDDING CACHE: MISS ({len(missing_texts)} entries)")
 
     # Call Ollama only when at least one embedding is missing.
     if missing_texts:
@@ -80,10 +97,11 @@ def generate_embeddings(texts):
                 "than the number of input texts."
             )
 
-        # Cache each new embedding and place it at every matching index.
+        # Save new embeddings to both memory and SQLite.
         for cache_key, embedding in zip(missing_keys, new_embeddings):
 
             embedding_cache[cache_key] = embedding
+            store_embedding(cache_key, embedding)
 
             for index in key_indexes[cache_key]:
                 results[index] = embedding
