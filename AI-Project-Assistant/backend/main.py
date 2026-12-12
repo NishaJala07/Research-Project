@@ -9,9 +9,10 @@ from typing import List
 from backend.github_loader import load_github_repository
 from backend.code_analyzer import analyze_project
 from backend.code_chunker import chunk_repository_files
-from backend.vector_store import store_chunks
+from backend.vector_store import store_chunks, generate_embeddings
 from backend.retriever import search_code
-from backend.answer_generator import generate_answer
+from backend.answer_generator import generate_answer, MODEL_NAME as ANSWER_MODEL_NAME
+from backend.answer_cache import find_cached_answer, store_cached_answer
 import traceback
 import requests
 
@@ -168,7 +169,8 @@ def search_repository(request: SearchRequest):
         results = search_code(
             query=request.question,
             repository=request.repository,
-            top_k=request.top_k
+            top_k=request.top_k,
+            history=request.history
         )
 
         # STEP 2: Check whether relevant code was found
@@ -202,11 +204,52 @@ def search_repository(request: SearchRequest):
 
         context = "\n\n".join(context_parts)
 
-        # STEP 4: Generate an answer using Ollama
-        answer = generate_answer(
-            question=request.question,
-            context=context
-        )
+        # STEP 4: Check the semantic answer cache before calling Ollama.
+        # Skip answer caching for conversations because follow-up answers
+        # can depend on earlier messages.
+        query_embedding = None
+        cached_answer = None
+
+        if request.history:
+            print("SEMANTIC ANSWER CACHE: BYPASS (conversation history)")
+        else:
+            try:
+                query_embedding = generate_embeddings([request.question])[0]
+                cached_answer = find_cached_answer(
+                    repository=request.repository,
+                    context=context,
+                    query_embedding=query_embedding,
+                    model_name=ANSWER_MODEL_NAME
+                )
+            except Exception as cache_error:
+                print("SEMANTIC ANSWER CACHE: CHECK FAILED:", str(cache_error))
+
+        if cached_answer:
+            print(
+                "SEMANTIC ANSWER CACHE: HIT "
+                f"(similarity: {cached_answer['similarity']:.4f})"
+            )
+            answer = cached_answer["answer"]
+        else:
+            if not request.history:
+                print("SEMANTIC ANSWER CACHE: MISS")
+
+            # Generate an answer only when no safe semantic match exists.
+            answer = generate_answer(
+                question=request.question,
+                context=context,
+                history=request.history
+            )
+
+            # Cache only answers generated without conversation history.
+            if query_embedding is not None and not request.history:
+                store_cached_answer(
+                    repository=request.repository,
+                    context=context,
+                    query_embedding=query_embedding,
+                    model_name=ANSWER_MODEL_NAME,
+                    answer=answer
+                )
 
         # STEP 5: Collect source file names
         sources = list(
