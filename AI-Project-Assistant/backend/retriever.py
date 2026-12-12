@@ -617,4 +617,3 @@ def search_code(
     )
 
     return final_results
-"
