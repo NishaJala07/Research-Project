@@ -42,8 +42,12 @@ FORMAT_HINTS = {
     "tech": (
         "Group confirmed technologies under Frontend, Backend, Database, "
         "Authentication, and Tooling where relevant. For each item, explain "
-        "its role and cite the filename that supports it. Distinguish a "
-        "declared dependency from a library verified in source-code usage."
+        "its role and cite the exact filename that supports it. List a "
+        "technology only when its name is visible in the retrieved excerpts. "
+        "Distinguish a declared dependency, documented tool, and technology "
+        "verified by source-code usage. Do not infer packages from a filename "
+        "or from another project's conventions. If package.json is not among "
+        "the retrieved files, do not claim any JavaScript package is declared."
     ),
     "database": (
         "Explain the database connection file, connection method, environment "
@@ -211,7 +215,9 @@ Rules:
 - Use simple, accurate English and concise Markdown.
 - Use real package names, file paths, functions, classes, routes, and models visible in the supplied files.
 - Cite supporting filenames inline, for example (`backend/config/database.js`).
-- A dependency listed in package.json is declared; do not claim it is actively used unless source code demonstrates its use.
+- A dependency listed in package.json or requirements.txt is declared; do not claim it is actively used unless source code demonstrates its use.
+- For technology-stack questions, list only technologies whose names appear in the supplied excerpts. Do not invent React, Next.js, Express, Mongoose, MongoDB, Node.js, or any other package.
+- Do not claim a file was inspected unless its contents appear under a FILE heading in the supplied context.
 - If a claim comes only from documentation, label it as documented rather than verified in implementation.
 - If the supplied excerpts do not show a detail, say it is not visible in the retrieved files.
 - Never invent endpoints, database fields, token expiry periods, or execution steps.
