@@ -4,11 +4,16 @@ import chromadb
 import hashlib
 
 from pathlib import Path
+from cachetools import TTLCache
 
 
 # Ollama configuration
 OLLAMA_URL = "http://localhost:11434/api/embed"
 EMBEDDING_MODEL = "nomic-embed-text"
+
+# Cache embeddings for 30 minutes (up to 10,000 text entries).
+# This cache is in-memory and is cleared when the backend restarts.
+embedding_cache = TTLCache(maxsize=10000, ttl=1800)
 
 # Persistent ChromaDB storage
 DB_PATH = Path(__file__).resolve().parent.parent / "chroma_db"
@@ -24,21 +29,66 @@ collection = client.get_or_create_collection(
 )
 
 
-# Generate embeddings using Ollama
+# Generate embeddings using Ollama, reusing cached results when available.
 def generate_embeddings(texts):
 
-    response = requests.post(
-        OLLAMA_URL,
-        json={
-            "model": EMBEDDING_MODEL,
-            "input": texts
-        },
-        timeout=300
-    )
+    if not texts:
+        return []
 
-    response.raise_for_status()
+    results = [None] * len(texts)
+    missing_texts = []
+    missing_keys = []
+    key_indexes = {}
 
-    return response.json()["embeddings"]
+    # Find cached embeddings and collect only unique missing texts.
+    for index, text in enumerate(texts):
+
+        cache_key = hashlib.sha256(
+            f"{EMBEDDING_MODEL}:{text}".encode("utf-8")
+        ).hexdigest()
+
+        if cache_key in embedding_cache:
+            results[index] = embedding_cache[cache_key]
+            continue
+
+        if cache_key not in key_indexes:
+            key_indexes[cache_key] = []
+            missing_keys.append(cache_key)
+            missing_texts.append(text)
+
+        key_indexes[cache_key].append(index)
+
+    # Call Ollama only when at least one embedding is missing.
+    if missing_texts:
+
+        response = requests.post(
+            OLLAMA_URL,
+            json={
+                "model": EMBEDDING_MODEL,
+                "input": missing_texts
+            },
+            timeout=300
+        )
+
+        response.raise_for_status()
+
+        new_embeddings = response.json()["embeddings"]
+
+        if len(new_embeddings) != len(missing_texts):
+            raise ValueError(
+                "Ollama returned a different number of embeddings "
+                "than the number of input texts."
+            )
+
+        # Cache each new embedding and place it at every matching index.
+        for cache_key, embedding in zip(missing_keys, new_embeddings):
+
+            embedding_cache[cache_key] = embedding
+
+            for index in key_indexes[cache_key]:
+                results[index] = embedding
+
+    return results
 
 
 # Store repository chunks in ChromaDB
