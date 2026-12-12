@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from cachetools import TTLCache
 
 from backend.vector_store import collection, generate_embeddings
+from backend.search_cache import load_search_results, store_search_results
 
 
 # Cache completed search results for 10 minutes.
@@ -508,7 +509,16 @@ def search_code(
         cached_results = search_result_cache.get(cache_key)
 
     if cached_results is not None:
-        print("SEARCH CACHE: HIT")
+        print("SEARCH CACHE: HIT (MEMORY)")
+        return copy.deepcopy(cached_results)
+
+    cached_results = load_search_results(
+        repository, query, retrieval_query, top_k
+    )
+    if cached_results is not None:
+        print("SEARCH CACHE: HIT (SQLITE)")
+        with search_cache_lock:
+            search_result_cache[cache_key] = copy.deepcopy(cached_results)
         return copy.deepcopy(cached_results)
 
     print("SEARCH CACHE: MISS")
@@ -598,9 +608,13 @@ def search_code(
         if len(final_results) >= top_k:
             break
 
-    # Store a defensive copy so callers cannot modify the cached result.
+    # Store defensive copies in memory and SQLite.
     with search_cache_lock:
         search_result_cache[cache_key] = copy.deepcopy(final_results)
+
+    store_search_results(
+        repository, query, retrieval_query, top_k, final_results
+    )
 
     return final_results
 "
