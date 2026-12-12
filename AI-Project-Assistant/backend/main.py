@@ -13,6 +13,10 @@ from backend.vector_store import store_chunks, generate_embeddings
 from backend.retriever import search_code
 from backend.answer_generator import generate_answer, MODEL_NAME as ANSWER_MODEL_NAME
 from backend.answer_cache import find_cached_answer, store_cached_answer
+from backend.repository_cache import (
+    load_repository_analysis,
+    store_repository_analysis,
+)
 import traceback
 import requests
 
@@ -112,9 +116,24 @@ def analyze_repository(request: RepositoryRequest):
         with repository_analysis_cache_lock:
             cached_analysis = repository_analysis_cache.get(cache_key)
 
-        if result.get("cache_hit") and cached_analysis is not None:
-            print("REPOSITORY ANALYSIS CACHE: HIT")
+        if cached_analysis is not None:
+            print("REPOSITORY ANALYSIS CACHE: HIT (MEMORY)")
             return copy.deepcopy(cached_analysis)
+
+        # Check persistent analysis cache for this exact repository snapshot.
+        cached_analysis = load_repository_analysis(
+            result["repository"],
+            result["default_branch"],
+            result["tree_sha"],
+        )
+
+        if cached_analysis is not None:
+            print("REPOSITORY ANALYSIS CACHE: HIT (SQLITE)")
+
+            with repository_analysis_cache_lock:
+                repository_analysis_cache[cache_key] = copy.deepcopy(cached_analysis)
+
+            return cached_analysis
 
         print("REPOSITORY ANALYSIS CACHE: MISS")
 
@@ -141,6 +160,13 @@ def analyze_repository(request: RepositoryRequest):
 
         with repository_analysis_cache_lock:
             repository_analysis_cache[cache_key] = copy.deepcopy(response_data)
+
+        store_repository_analysis(
+            result["repository"],
+            result["default_branch"],
+            result["tree_sha"],
+            response_data,
+        )
 
         return response_data
 
