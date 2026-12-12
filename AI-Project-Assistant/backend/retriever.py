@@ -1,9 +1,20 @@
-"""Repository-aware semantic retrieval for the AI Project Assistant."""
+""""Repository-aware semantic retrieval for the AI Project Assistant."""
 
+import copy
+import hashlib
 import re
+from threading import RLock
 from typing import Any, Dict, List, Optional
 
+from cachetools import TTLCache
+
 from backend.vector_store import collection, generate_embeddings
+
+
+# Cache completed search results for 5 minutes.
+# The cache is in-memory and is cleared when the backend restarts.
+search_result_cache = TTLCache(maxsize=500, ttl=300)
+search_cache_lock = RLock()
 
 
 # ---------------------------------------------------------------------
@@ -14,15 +25,15 @@ from backend.vector_store import collection, generate_embeddings
 def is_technology_question(question: str) -> bool:
     """Return True when the question asks about the project's tech stack."""
     patterns = (
-        r"\btechnolog(?:y|ies)\b",
-        r"\bframeworks?\b",
-        r"\btech(?:nology)? stack\b",
-        r"\blibraries\b",
-        r"\bdependencies\b",
-        r"\bpackages\b",
-        r"\bprogramming languages?\b",
-        r"\btools used\b",
-        r"\bbuilt with\b",
+        r"\\btechnolog(?:y|ies)\\b",
+        r"\\bframeworks?\\b",
+        r"\\btech(?:nology)? stack\\b",
+        r"\\blibraries\\b",
+        r"\\bdependencies\\b",
+        r"\\bpackages\\b",
+        r"\\bprogramming languages?\\b",
+        r"\\btools used\\b",
+        r"\\bbuilt with\\b",
     )
     q = question.lower()
     return any(re.search(pattern, q) for pattern in patterns)
@@ -47,7 +58,7 @@ def build_retrieval_query(question: str, history: Optional[list] = None) -> str:
         return current
 
     referential = re.search(
-        r"\b(it|that|this|those|these|there|same|above|which file|what about)\b",
+        r"\\b(it|that|this|those|these|there|same|above|which file|what about)\\b",
         current,
         flags=re.IGNORECASE,
     )
@@ -65,7 +76,7 @@ def build_retrieval_query(question: str, history: Optional[list] = None) -> str:
     if not previous_user_question or previous_user_question == current:
         return current
 
-    return f"Previous topic: {previous_user_question}\nFollow-up question: {current}"
+    return f"Previous topic: {previous_user_question}\\nFollow-up question: {current}"
 
 
 def get_relevant_roles(question: str) -> List[str]:
@@ -153,7 +164,7 @@ def calculate_function_priority(question: str, metadata: Dict[str, Any]) -> floa
         return 0.0
 
     # Split camelCase before tokenizing; snake_case is split by the regex.
-    normalized_name = re.sub(r"([a-z])([A-Z])", r"\1 \2", function_name)
+    normalized_name = re.sub(r"([a-z])([A-Z])", r"\\1 \\2", function_name)
     function_words = {
         _normalize_word(word)
         for word in re.findall(r"[a-zA-Z0-9]+", normalized_name.lower())
@@ -167,7 +178,7 @@ def calculate_function_priority(question: str, metadata: Dict[str, Any]) -> floa
 def calculate_file_priority(question: str, metadata: Dict[str, Any]) -> float:
     """Add query-specific priority to semantic distance."""
     q = question.lower()
-    file_path = metadata.get("file_path", "").replace("\\", "/").lower()
+    file_path = metadata.get("file_path", "").replace("\\\\", "/").lower()
     filename = file_path.rsplit("/", 1)[-1]
     file_type = metadata.get("file_type", "").lower()
     file_role = metadata.get("file_role", "").lower()
@@ -311,7 +322,7 @@ def get_technology_file_chunks(
 
     for document, metadata in zip(documents, metadatas):
         metadata = metadata or {}
-        file_path = metadata.get("file_path", "").replace("\\", "/")
+        file_path = metadata.get("file_path", "").replace("\\\\", "/")
         filename = file_path.rsplit("/", 1)[-1].lower()
 
         if filename not in important_files:
@@ -359,6 +370,17 @@ def search_code(
         top_k = 10
 
     retrieval_query = build_retrieval_query(query, history)
+
+    # Include repository, expanded query, and result limit in the key so
+    # different repositories or follow-up contexts never share search results.
+    cache_key = (repository, retrieval_query, top_k)
+
+    with search_cache_lock:
+        cached_results = search_result_cache.get(cache_key)
+
+    if cached_results is not None:
+        return copy.deepcopy(cached_results)
+
     embeddings = generate_embeddings([retrieval_query])
     if not embeddings:
         return []
@@ -435,4 +457,9 @@ def search_code(
         if len(final_results) >= top_k:
             break
 
+    # Store a defensive copy so callers cannot modify the cached result.
+    with search_cache_lock:
+        search_result_cache[cache_key] = copy.deepcopy(final_results)
+
     return final_results
+"
