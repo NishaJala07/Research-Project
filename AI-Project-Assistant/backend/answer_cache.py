@@ -5,6 +5,7 @@ import json
 import math
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
 
@@ -60,6 +61,21 @@ def _get_connection():
     )
 
     return connection
+
+
+@contextmanager
+def _database_connection():
+    """Commit successful database operations and always close the connection."""
+    connection = _get_connection()
+
+    try:
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 def _context_hash(context: str) -> str:
@@ -140,7 +156,7 @@ def find_cached_answer(
 
         # If memory has no match, look for saved entries in SQLite.
         try:
-            with _get_connection() as connection:
+            with _database_connection() as connection:
                 rows = connection.execute(
                     """
                     SELECT cache_key, query_embedding, answer, created_at
@@ -242,7 +258,7 @@ def store_cached_answer(
         semantic_answer_cache[cache_key] = entry
 
         try:
-            with _get_connection() as connection:
+            with _database_connection() as connection:
                 connection.execute(
                     """
                     INSERT OR REPLACE INTO semantic_answers (
