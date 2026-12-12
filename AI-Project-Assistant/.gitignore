@@ -1,4 +1,3 @@
-
 # Python virtual environment
 .venv/
 venv/
@@ -16,6 +15,9 @@ __pycache__/
 
 # Vector database
 chroma_db/
+
+# Persistent application cache
+.cache/
 
 # VS Code settings
 .vscode/

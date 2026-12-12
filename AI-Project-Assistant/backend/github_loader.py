@@ -1,7 +1,15 @@
 
 import os
 import base64
+import copy
 import requests
+from threading import RLock
+
+from cachetools import TTLCache
+from backend.repository_cache import (
+    load_repository_snapshot,
+    store_repository_snapshot,
+)
 
 from urllib.parse import urlparse, quote
 
@@ -16,6 +24,11 @@ GITHUB_RAW = "https://raw.githubusercontent.com"
 MAX_FILES = 200
 MAX_FILE_SIZE = 200_000
 MAX_DATA_FILE_SIZE = 50_000
+
+# Cache downloaded repository contents for 30 minutes.
+# A fresh commit SHA check ensures changed repositories are downloaded again.
+repository_cache = TTLCache(maxsize=20, ttl=1800)
+repository_cache_lock = RLock()
 
 # Optional GitHub token for higher API rate limits
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
@@ -328,7 +341,8 @@ def load_github_repository(repo_url):
     print(f"Loading repository: {owner}/{repo}")
     print(f"Default branch: {branch}")
 
-    # Get complete repository tree
+    # Get the repository tree once. Its SHA changes when the tree content
+    # changes, so it can safely identify the cached repository snapshot.
     tree_url = (
         f"{GITHUB_API}/repos/{owner}/{repo}/git/trees/"
         f"{quote(branch, safe='')}?recursive=1"
@@ -348,6 +362,37 @@ def load_github_repository(repo_url):
         raise ValueError(
             "Repository tree is too large or truncated."
         )
+
+    tree_sha = tree_data["sha"]
+    cache_key = (owner.lower(), repo.lower(), branch, tree_sha)
+
+    with repository_cache_lock:
+        cached_result = repository_cache.get(cache_key)
+
+    if cached_result is not None:
+        print("REPOSITORY CACHE: HIT (MEMORY)")
+        cached_result = copy.deepcopy(cached_result)
+        cached_result["cache_hit"] = True
+        return cached_result
+
+    # Check SQLite only after obtaining the latest tree SHA from GitHub.
+    # This prevents reuse when the repository has changed.
+    cached_result = load_repository_snapshot(
+        f"{owner}/{repo}",
+        branch,
+        tree_sha,
+    )
+
+    if cached_result is not None:
+        print("REPOSITORY CACHE: HIT (SQLITE)")
+        cached_result["cache_hit"] = True
+
+        with repository_cache_lock:
+            repository_cache[cache_key] = copy.deepcopy(cached_result)
+
+        return cached_result
+
+    print("REPOSITORY CACHE: MISS")
 
     files = {}
     skipped = 0
@@ -432,13 +477,27 @@ def load_github_repository(repo_url):
     print(f"Files skipped: {skipped}")
 
     # Return repository details
-    return {
+    result = {
         "repository": f"{owner}/{repo}",
         "description": repo_info.get("description"),
         "default_branch": branch,
+        "tree_sha": tree_sha,
         "total_files_found": total_files_found,
         "files_downloaded": len(files),
         "files_skipped": skipped,
         "download_failures": download_failures,
-        "files": files
+        "files": files,
+        "cache_hit": False
     }
+
+    with repository_cache_lock:
+        repository_cache[cache_key] = copy.deepcopy(result)
+
+    store_repository_snapshot(
+        result["repository"],
+        branch,
+        tree_sha,
+        result,
+    )
+
+    return result

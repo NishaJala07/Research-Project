@@ -1,13 +1,22 @@
 
+import copy
+from threading import RLock
+
+from cachetools import TTLCache
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from typing import List
 from backend.github_loader import load_github_repository
 from backend.code_analyzer import analyze_project
 from backend.code_chunker import chunk_repository_files
-from backend.vector_store import store_chunks
+from backend.vector_store import store_chunks, generate_embeddings
 from backend.retriever import search_code
-from backend.answer_generator import generate_answer
+from backend.answer_generator import generate_answer, MODEL_NAME as ANSWER_MODEL_NAME
+from backend.answer_cache import find_cached_answer, store_cached_answer
+from backend.repository_cache import (
+    load_repository_analysis,
+    store_repository_analysis,
+)
 import traceback
 import requests
 
@@ -19,6 +28,10 @@ app = FastAPI(
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
 MODEL_NAME = "qwen3:4b"
+
+# Cache completed repository analysis and indexing results for 30 minutes.
+repository_analysis_cache = TTLCache(maxsize=20, ttl=1800)
+repository_analysis_cache_lock = RLock()
 
 
 class QuestionRequest(BaseModel):
@@ -92,13 +105,45 @@ def analyze_repository(request: RepositoryRequest):
 
     try:
         result = load_github_repository(request.repo_url)
+
+        # Reuse completed analysis when the repository commit has not changed.
+        cache_key = (
+            result["repository"],
+            result["default_branch"],
+            result["tree_sha"]
+        )
+
+        with repository_analysis_cache_lock:
+            cached_analysis = repository_analysis_cache.get(cache_key)
+
+        if cached_analysis is not None:
+            print("REPOSITORY ANALYSIS CACHE: HIT (MEMORY)")
+            return copy.deepcopy(cached_analysis)
+
+        # Check persistent analysis cache for this exact repository snapshot.
+        cached_analysis = load_repository_analysis(
+            result["repository"],
+            result["default_branch"],
+            result["tree_sha"],
+        )
+
+        if cached_analysis is not None:
+            print("REPOSITORY ANALYSIS CACHE: HIT (SQLITE)")
+
+            with repository_analysis_cache_lock:
+                repository_analysis_cache[cache_key] = copy.deepcopy(cached_analysis)
+
+            return cached_analysis
+
+        print("REPOSITORY ANALYSIS CACHE: MISS")
+
         analysis = analyze_project(result["files"])
         chunks = chunk_repository_files(result["files"])
         stored_count = store_chunks(
             chunks,
              result["repository"]
         )
-        return {
+        response_data = {
             "message": "Repository fetched successfully!",
             "repository": result["repository"],
             "description": result["description"],
@@ -109,10 +154,21 @@ def analyze_repository(request: RepositoryRequest):
             "project_analysis": analysis,
             "total_chunks": len(chunks),
             "chunk_preview": chunks[:3],
-            "total_chunks": len(chunks),
             "chunks_stored": stored_count,
             "file_names": list(result["files"].keys())
         }
+
+        with repository_analysis_cache_lock:
+            repository_analysis_cache[cache_key] = copy.deepcopy(response_data)
+
+        store_repository_analysis(
+            result["repository"],
+            result["default_branch"],
+            result["tree_sha"],
+            response_data,
+        )
+
+        return response_data
 
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
@@ -139,7 +195,8 @@ def search_repository(request: SearchRequest):
         results = search_code(
             query=request.question,
             repository=request.repository,
-            top_k=request.top_k
+            top_k=request.top_k,
+            history=request.history
         )
 
         # STEP 2: Check whether relevant code was found
@@ -173,11 +230,52 @@ def search_repository(request: SearchRequest):
 
         context = "\n\n".join(context_parts)
 
-        # STEP 4: Generate an answer using Ollama
-        answer = generate_answer(
-            question=request.question,
-            context=context
-        )
+        # STEP 4: Check the semantic answer cache before calling Ollama.
+        # Skip answer caching for conversations because follow-up answers
+        # can depend on earlier messages.
+        query_embedding = None
+        cached_answer = None
+
+        if request.history:
+            print("SEMANTIC ANSWER CACHE: BYPASS (conversation history)")
+        else:
+            try:
+                query_embedding = generate_embeddings([request.question])[0]
+                cached_answer = find_cached_answer(
+                    repository=request.repository,
+                    context=context,
+                    query_embedding=query_embedding,
+                    model_name=ANSWER_MODEL_NAME
+                )
+            except Exception as cache_error:
+                print("SEMANTIC ANSWER CACHE: CHECK FAILED:", str(cache_error))
+
+        if cached_answer:
+            print(
+                "SEMANTIC ANSWER CACHE: HIT "
+                f"(similarity: {cached_answer['similarity']:.4f})"
+            )
+            answer = cached_answer["answer"]
+        else:
+            if not request.history:
+                print("SEMANTIC ANSWER CACHE: MISS")
+
+            # Generate an answer only when no safe semantic match exists.
+            answer = generate_answer(
+                question=request.question,
+                context=context,
+                history=request.history
+            )
+
+            # Cache only answers generated without conversation history.
+            if query_embedding is not None and not request.history:
+                store_cached_answer(
+                    repository=request.repository,
+                    context=context,
+                    query_embedding=query_embedding,
+                    model_name=ANSWER_MODEL_NAME,
+                    answer=answer
+                )
 
         # STEP 5: Collect source file names
         sources = list(
