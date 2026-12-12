@@ -337,30 +337,8 @@ def load_github_repository(repo_url):
     print(f"Loading repository: {owner}/{repo}")
     print(f"Default branch: {branch}")
 
-    # Check the latest commit so cached contents are invalidated when the
-    # default branch changes.
-    commit_response = requests.get(
-        f"{GITHUB_API}/repos/{owner}/{repo}/commits/{quote(branch, safe='')}",
-        headers=headers,
-        timeout=30
-    )
-    commit_response.raise_for_status()
-    commit_sha = commit_response.json()["sha"]
-
-    cache_key = (owner.lower(), repo.lower(), branch, commit_sha)
-
-    with repository_cache_lock:
-        cached_result = repository_cache.get(cache_key)
-
-    if cached_result is not None:
-        print("REPOSITORY CACHE: HIT")
-        cached_result = copy.deepcopy(cached_result)
-        cached_result["cache_hit"] = True
-        return cached_result
-
-    print("REPOSITORY CACHE: MISS")
-
-    # Get complete repository tree
+    # Get the repository tree once. Its SHA changes when the tree content
+    # changes, so it can safely identify the cached repository snapshot.
     tree_url = (
         f"{GITHUB_API}/repos/{owner}/{repo}/git/trees/"
         f"{quote(branch, safe='')}?recursive=1"
@@ -380,6 +358,20 @@ def load_github_repository(repo_url):
         raise ValueError(
             "Repository tree is too large or truncated."
         )
+
+    tree_sha = tree_data["sha"]
+    cache_key = (owner.lower(), repo.lower(), branch, tree_sha)
+
+    with repository_cache_lock:
+        cached_result = repository_cache.get(cache_key)
+
+    if cached_result is not None:
+        print("REPOSITORY CACHE: HIT")
+        cached_result = copy.deepcopy(cached_result)
+        cached_result["cache_hit"] = True
+        return cached_result
+
+    print("REPOSITORY CACHE: MISS")
 
     files = {}
     skipped = 0
@@ -468,7 +460,7 @@ def load_github_repository(repo_url):
         "repository": f"{owner}/{repo}",
         "description": repo_info.get("description"),
         "default_branch": branch,
-        "commit_sha": commit_sha,
+        "tree_sha": tree_sha,
         "total_files_found": total_files_found,
         "files_downloaded": len(files),
         "files_skipped": skipped,
