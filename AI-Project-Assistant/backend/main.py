@@ -1,4 +1,8 @@
 
+import copy
+from threading import RLock
+
+from cachetools import TTLCache
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from typing import List
@@ -19,6 +23,10 @@ app = FastAPI(
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
 MODEL_NAME = "qwen3:4b"
+
+# Cache completed repository analysis and indexing results for 30 minutes.
+repository_analysis_cache = TTLCache(maxsize=20, ttl=1800)
+repository_analysis_cache_lock = RLock()
 
 
 class QuestionRequest(BaseModel):
@@ -92,13 +100,30 @@ def analyze_repository(request: RepositoryRequest):
 
     try:
         result = load_github_repository(request.repo_url)
+
+        # Reuse completed analysis when the repository commit has not changed.
+        cache_key = (
+            result["repository"],
+            result["default_branch"],
+            result["commit_sha"]
+        )
+
+        with repository_analysis_cache_lock:
+            cached_analysis = repository_analysis_cache.get(cache_key)
+
+        if result.get("cache_hit") and cached_analysis is not None:
+            print("REPOSITORY ANALYSIS CACHE: HIT")
+            return copy.deepcopy(cached_analysis)
+
+        print("REPOSITORY ANALYSIS CACHE: MISS")
+
         analysis = analyze_project(result["files"])
         chunks = chunk_repository_files(result["files"])
         stored_count = store_chunks(
             chunks,
              result["repository"]
         )
-        return {
+        response_data = {
             "message": "Repository fetched successfully!",
             "repository": result["repository"],
             "description": result["description"],
@@ -109,10 +134,14 @@ def analyze_repository(request: RepositoryRequest):
             "project_analysis": analysis,
             "total_chunks": len(chunks),
             "chunk_preview": chunks[:3],
-            "total_chunks": len(chunks),
             "chunks_stored": stored_count,
             "file_names": list(result["files"].keys())
         }
+
+        with repository_analysis_cache_lock:
+            repository_analysis_cache[cache_key] = copy.deepcopy(response_data)
+
+        return response_data
 
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
