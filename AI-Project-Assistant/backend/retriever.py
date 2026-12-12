@@ -39,6 +39,25 @@ def is_technology_question(question: str) -> bool:
     return any(re.search(pattern, q) for pattern in patterns)
 
 
+def is_database_question(question: str) -> bool:
+    """Return True when a question asks about database technology or storage."""
+    patterns = (
+        r"\\bdatabase\\b",
+        r"\\bdatabases\\b",
+        r"\\bmongodb\\b",
+        r"\\bmongoose\\b",
+        r"\\bsqlite\\b",
+        r"\\bpostgres(?:ql)?\\b",
+        r"\\bmysql\\b",
+        r"\\bchromadb\\b",
+        r"\\bvector database\\b",
+        r"\\bdata storage\\b",
+        r"\\bwhere .*data .*stor",
+    )
+    q = question.lower()
+    return any(re.search(pattern, q) for pattern in patterns)
+
+
 def _message_value(message: Any, key: str, default: str = "") -> str:
     if isinstance(message, dict):
         value = message.get(key, default)
@@ -200,6 +219,20 @@ def calculate_file_priority(question: str, metadata: Dict[str, Any]) -> float:
     if file_type == "source_code":
         priority += 0.04
 
+    if is_database_question(question):
+        database_files = {
+            "readme.md", "requirements.txt", "pyproject.toml",
+            "package.json", "docker-compose.yml", "dockerfile",
+            "vector_store.py", "database.py", "db.py",
+            "database.js", "db.js", "connection.js",
+        }
+        if filename in database_files:
+            priority += 0.55
+        if file_role == "database":
+            priority += 0.35
+        if file_role == "configuration":
+            priority += 0.15
+
     if is_technology_question(question):
         manifest_files = {
             "package.json", "requirements.txt", "pyproject.toml",
@@ -349,6 +382,60 @@ def get_technology_file_chunks(
     return chunks[:max_chunks]
 
 
+def get_database_file_chunks(
+    repository: str,
+    max_chunks: int = 20,
+) -> List[Dict[str, Any]]:
+    """Fetch indexed files that commonly document or implement database storage."""
+    important_files = {
+        "readme.md", "requirements.txt", "pyproject.toml",
+        "package.json", "docker-compose.yml", "dockerfile",
+        "vector_store.py", "database.py", "db.py",
+        "database.js", "db.js", "connection.js",
+    }
+
+    results = collection.get(
+        where={"repository": repository},
+        include=["documents", "metadatas"],
+    )
+
+    documents = results.get("documents", []) or []
+    metadatas = results.get("metadatas", []) or []
+    chunks = []
+
+    for document, metadata in zip(documents, metadatas):
+        metadata = metadata or {}
+        file_path = metadata.get("file_path", "").replace("\\\\", "/")
+        filename = file_path.rsplit("/", 1)[-1].lower()
+        file_role = metadata.get("file_role", "").lower()
+
+        is_database_named = any(
+            term in filename
+            for term in ("database", "mongo", "sqlite", "postgres", "mysql", "vector_store")
+        )
+
+        if filename not in important_files and file_role != "database" and not is_database_named:
+            continue
+
+        chunks.append({
+            "content": document or "",
+            "file_path": file_path,
+            "chunk_index": metadata.get("chunk_index", 0),
+            "function_name": metadata.get("function_name", "module"),
+            "language": metadata.get("language", "Unknown"),
+            "file_type": metadata.get("file_type", "other"),
+            "file_role": metadata.get("file_role", "configuration"),
+            "distance": 0.0,
+            "metadata": metadata,
+        })
+
+    chunks.sort(key=lambda item: (
+        item["file_path"].lower(),
+        item["chunk_index"],
+    ))
+    return chunks[:max_chunks]
+
+
 # ---------------------------------------------------------------------
 # Main repository search function
 # ---------------------------------------------------------------------
@@ -420,10 +507,17 @@ def search_code(
     if is_technology_question(query):
         technology_results = get_technology_file_chunks(repository)
 
+    # Database questions also need direct access to storage implementations,
+    # dependency manifests, and project documentation.
+    database_results = []
+    if is_database_question(query):
+        database_results = get_database_file_chunks(repository)
+
     # Merge duplicate chunks by file path and chunk index.
     unique_chunks = {}
     for chunk in (
-        all_results + source_results + role_results + technology_results
+        all_results + source_results + role_results
+        + technology_results + database_results
     ):
         key = (chunk["file_path"], chunk["chunk_index"])
         existing = unique_chunks.get(key)
@@ -446,7 +540,9 @@ def search_code(
     # Avoid returning too many chunks from one file, while allowing
     # package manifests to contribute multiple chunks if required.
     final_results = []
-    per_file_limit = 3 if is_technology_question(query) else 2
+    per_file_limit = 3 if (
+        is_technology_question(query) or is_database_question(query)
+    ) else 2
     file_chunk_count: Dict[str, int] = {}
 
     for chunk in merged_results:
