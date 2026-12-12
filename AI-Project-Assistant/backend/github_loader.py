@@ -6,6 +6,10 @@ import requests
 from threading import RLock
 
 from cachetools import TTLCache
+from backend.repository_cache import (
+    load_repository_snapshot,
+    store_repository_snapshot,
+)
 
 from urllib.parse import urlparse, quote
 
@@ -366,9 +370,26 @@ def load_github_repository(repo_url):
         cached_result = repository_cache.get(cache_key)
 
     if cached_result is not None:
-        print("REPOSITORY CACHE: HIT")
+        print("REPOSITORY CACHE: HIT (MEMORY)")
         cached_result = copy.deepcopy(cached_result)
         cached_result["cache_hit"] = True
+        return cached_result
+
+    # Check SQLite only after obtaining the latest tree SHA from GitHub.
+    # This prevents reuse when the repository has changed.
+    cached_result = load_repository_snapshot(
+        f"{owner}/{repo}",
+        branch,
+        tree_sha,
+    )
+
+    if cached_result is not None:
+        print("REPOSITORY CACHE: HIT (SQLITE)")
+        cached_result["cache_hit"] = True
+
+        with repository_cache_lock:
+            repository_cache[cache_key] = copy.deepcopy(cached_result)
+
         return cached_result
 
     print("REPOSITORY CACHE: MISS")
@@ -471,5 +492,12 @@ def load_github_repository(repo_url):
 
     with repository_cache_lock:
         repository_cache[cache_key] = copy.deepcopy(result)
+
+    store_repository_snapshot(
+        result["repository"],
+        branch,
+        tree_sha,
+        result,
+    )
 
     return result
