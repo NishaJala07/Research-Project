@@ -42,21 +42,20 @@ def is_technology_question(question: str) -> bool:
 def is_database_question(question: str) -> bool:
     """Return True when a question asks about database technology or storage."""
     patterns = (
-        r"\\bdatabase\\b",
-        r"\\bdatabases\\b",
-        r"\\bmongodb\\b",
-        r"\\bmongoose\\b",
-        r"\\bsqlite\\b",
-        r"\\bpostgres(?:ql)?\\b",
-        r"\\bmysql\\b",
-        r"\\bchromadb\\b",
-        r"\\bvector database\\b",
-        r"\\bdata storage\\b",
-        r"\\bwhere .*data .*stor",
+        r"\bdatabase\b",
+        r"\bdatabases\b",
+        r"\bmongodb\b",
+        r"\bmongoose\b",
+        r"\bsqlite\b",
+        r"\bpostgres(?:ql)?\b",
+        r"\bmysql\b",
+        r"\bchromadb\b",
+        r"\bvector database\b",
+        r"\bdata storage\b",
+        r"\bwhere .*data .*stor",
     )
     q = question.lower()
     return any(re.search(pattern, q) for pattern in patterns)
-
 
 def _message_value(message: Any, key: str, default: str = "") -> str:
     if isinstance(message, dict):
