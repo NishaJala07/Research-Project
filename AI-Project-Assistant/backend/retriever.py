@@ -11,9 +11,9 @@ from cachetools import TTLCache
 from backend.vector_store import collection, generate_embeddings
 
 
-# Cache completed search results for 5 minutes.
+# Cache completed search results for 10 minutes.
 # The cache is in-memory and is cleared when the backend restarts.
-search_result_cache = TTLCache(maxsize=500, ttl=300)
+search_result_cache = TTLCache(maxsize=500, ttl=600)
 search_cache_lock = RLock()
 
 
@@ -371,15 +371,18 @@ def search_code(
 
     retrieval_query = build_retrieval_query(query, history)
 
-    # Include repository, expanded query, and result limit in the key so
-    # different repositories or follow-up contexts never share search results.
-    cache_key = (repository, retrieval_query, top_k)
+    # Include the repository, original question, expanded query, and result
+    # limit because each can affect retrieval or relevance ranking.
+    cache_key = (repository, query.strip(), retrieval_query, top_k)
 
     with search_cache_lock:
         cached_results = search_result_cache.get(cache_key)
 
     if cached_results is not None:
+        print("SEARCH CACHE: HIT")
         return copy.deepcopy(cached_results)
+
+    print("SEARCH CACHE: MISS")
 
     embeddings = generate_embeddings([retrieval_query])
     if not embeddings:
