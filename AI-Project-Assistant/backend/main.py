@@ -105,7 +105,7 @@ def analyze_repository(request: RepositoryRequest):
         cache_key = (
             result["repository"],
             result["default_branch"],
-            result["commit_sha"]
+            result["tree_sha"]
         )
 
         with repository_analysis_cache_lock:
