@@ -1,5 +1,6 @@
 import os
-from urllib.parse import urlparse
+import time
+from urllib.parse import quote, urlparse
 
 import requests
 import streamlit as st
@@ -9,284 +10,182 @@ import streamlit as st
 # Configuration
 # --------------------------------------------------
 
-API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000")
+API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+
+PAGE_OVERVIEW = "Overview"
+PAGE_CHAT = "Project chat"
+
+SUGGESTED_QUESTIONS = [
+    "What does this project do?",
+    "How is the code structured?",
+    "Which API routes are defined?",
+    "How is the database used?",
+]
 
 st.set_page_config(
-    page_title="AI Project Assistant",
-    page_icon="AI",
+    page_title="Project Assistant",
+    page_icon="💻",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
 
 # --------------------------------------------------
-# Global styling
+# Styling
 # --------------------------------------------------
+# Palette: paper #f6f7f9, surface #ffffff, ink #1b2330, muted #5f6b7a,
+# line #e3e7ed, accent teal #0f766e, accent tint #e6f4f2.
 
 st.markdown(
     """
     <style>
-    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
 
     :root {
-        --app-bg: #f5f7fb;
+        --paper: #f6f7f9;
         --surface: #ffffff;
-        --ink: #172033;
-        --muted: #68758b;
-        --line: #e7ebf2;
-        --accent: #625bf6;
-        --accent-soft: #eeedff;
+        --ink: #1b2330;
+        --muted: #5f6b7a;
+        --line: #e3e7ed;
+        --accent: #0f766e;
+        --accent-tint: #e6f4f2;
+        --danger: #b42318;
     }
 
-    html, body, [class*="css"] {
-        font-family: 'DM Sans', sans-serif;
+    /* Fonts: applied to containers and text elements only, so icon fonts keep working */
+    [data-testid="stAppViewContainer"],
+    [data-testid="stSidebar"],
+    .stMarkdown, .stMarkdown p, .stCaption,
+    button, input, textarea, label {
+        font-family: 'IBM Plex Sans', -apple-system, 'Segoe UI', sans-serif;
     }
 
-    .stApp {
-        background: var(--app-bg);
-        color: var(--ink);
+    code, pre, .mono {
+        font-family: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
     }
 
-    [data-testid="stHeader"] {
-        background: rgba(245, 247, 251, 0.92);
+    .stApp { background: var(--paper); color: var(--ink); }
+
+    [data-testid="stHeader"] { background: transparent; }
+    [data-testid="stAppDeployButton"], .stDeployButton { display: none; }
+    footer { visibility: hidden; }
+
+    .block-container {
+        padding-top: 2.4rem;
+        padding-bottom: 3rem;
+        max-width: 1100px;
     }
 
+    /* Sidebar */
     [data-testid="stSidebar"] {
-        background: #111827;
-        border-right: 1px solid #263246;
+        background: var(--surface);
+        border-right: 1px solid var(--line);
     }
 
-    [data-testid="stSidebar"] * {
-        color: #e5eaf3;
-    }
-
-    [data-testid="stSidebar"] .stTextInput label,
-    [data-testid="stSidebar"] .stRadio label {
-        color: #cbd5e1 !important;
-    }
-
-    [data-testid="stSidebar"] input {
-        background: #1d293b;
-        color: #f8fafc;
-        border: 1px solid #344258;
-    }
-
-    [data-testid="stSidebar"] .stButton button {
-        background: #6d65f8;
-        color: white;
-        border: 0;
-        border-radius: 10px;
-        font-weight: 600;
-    }
-
-    [data-testid="stSidebar"] .stButton button:hover {
-        background: #817bff;
-        color: white;
-        border: 0;
-    }
-
-    .brand {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 8px 0 22px 0;
-    }
-
+    .brand { display: flex; align-items: center; gap: 12px; padding: 4px 0 18px 0; }
     .brand-mark {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 42px;
-        height: 42px;
-        border-radius: 13px;
-        background: linear-gradient(135deg, #766eff, #5148d8);
-        color: white;
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 18px;
-        font-weight: 700;
+        width: 36px; height: 36px; border-radius: 9px;
+        background: var(--accent); color: #fff;
+        display: flex; align-items: center; justify-content: center;
+        font-weight: 600; font-size: 14px; letter-spacing: 0.3px;
+    }
+    .brand-name { font-weight: 600; font-size: 15px; color: var(--ink); line-height: 1.25; }
+    .brand-caption { font-size: 12px; color: var(--muted); line-height: 1.3; }
+
+    .side-label {
+        font-size: 13px; font-weight: 600; color: var(--ink);
+        margin: 4px 0 6px 0;
     }
 
-    .brand-name {
-        color: #ffffff;
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 17px;
-        font-weight: 700;
-        line-height: 1.2;
-    }
-
-    .brand-caption {
-        color: #9aa8bd;
-        font-size: 11px;
-        margin-top: 3px;
-    }
-
-    .eyebrow {
-        color: var(--accent);
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 1.3px;
-        text-transform: uppercase;
-        margin-bottom: 8px;
-    }
-
+    /* Page header */
     .page-title {
-        color: #172033;
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 31px;
-        font-weight: 700;
-        letter-spacing: -1px;
-        line-height: 1.2;
-        margin: 0;
+        font-size: 28px; font-weight: 600; letter-spacing: -0.4px;
+        color: var(--ink); margin: 0 0 6px 0; line-height: 1.25;
     }
-
     .page-subtitle {
-        color: #68758b;
-        font-size: 14px;
-        margin-top: 8px;
-        margin-bottom: 24px;
+        font-size: 15px; color: var(--muted); margin: 0 0 22px 0;
+        max-width: 640px; line-height: 1.55;
     }
 
-    .hero {
-        background: linear-gradient(120deg, #211d58 0%, #39318e 55%, #655cf3 100%);
-        border-radius: 18px;
-        padding: 28px 30px;
-        color: white;
-        margin: 8px 0 24px 0;
-        box-shadow: 0 12px 30px rgba(48, 43, 130, 0.14);
+    .section-title {
+        font-size: 17px; font-weight: 600; color: var(--ink);
+        margin: 22px 0 12px 0;
     }
 
-    .hero-kicker {
-        color: #c9c6ff;
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 1.4px;
-        text-transform: uppercase;
+    /* Repository chip and status */
+    .chip {
+        display: inline-block; background: var(--accent-tint); color: var(--accent);
+        border-radius: 6px; padding: 3px 9px; font-size: 13px; font-weight: 500;
+        font-family: 'IBM Plex Mono', ui-monospace, monospace;
+        word-break: break-all;
+    }
+    .status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .dot-on { background: #1a9d5a; }
+    .dot-off { background: var(--danger); }
+
+    /* Steps (an actual sequence) */
+    .step-title { font-weight: 600; font-size: 15px; color: var(--ink); margin-bottom: 4px; }
+    .step-copy { font-size: 13.5px; color: var(--muted); line-height: 1.55; }
+    .step-index {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 24px; height: 24px; border-radius: 50%;
+        background: var(--accent-tint); color: var(--accent);
+        font-size: 12px; font-weight: 600; margin-bottom: 10px;
     }
 
-    .hero-title {
-        color: white;
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 25px;
-        font-weight: 700;
-        margin: 8px 0;
-    }
-
-    .hero-copy {
-        color: #e2e0ff;
-        font-size: 13px;
-        max-width: 650px;
-        line-height: 1.6;
-    }
-
-    .section-heading {
-        color: #172033;
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 18px;
-        font-weight: 700;
-        margin: 8px 0 12px 0;
-    }
-
-    .feature-card {
-        background: white;
-        border: 1px solid var(--line);
-        border-radius: 15px;
-        padding: 18px;
-        min-height: 135px;
-        box-shadow: 0 3px 12px rgba(25, 38, 66, 0.035);
-    }
-
-    .feature-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 34px;
-        height: 34px;
-        border-radius: 10px;
-        background: var(--accent-soft);
-        color: var(--accent);
-        font-size: 15px;
-        font-weight: 700;
-        margin-bottom: 12px;
-    }
-
-    .feature-title {
-        color: #202a3d;
-        font-size: 14px;
-        font-weight: 700;
-        margin-bottom: 5px;
-    }
-
-    .feature-copy {
-        color: #748096;
-        font-size: 12px;
-        line-height: 1.5;
-    }
-
-    div[data-testid="stMetric"] {
-        background: white;
-        border: 1px solid var(--line);
-        border-radius: 14px;
-        padding: 15px 17px;
-        box-shadow: 0 3px 12px rgba(25, 38, 66, 0.035);
-    }
-
-    div[data-testid="stMetricLabel"] {
-        color: #68758b;
-    }
-
-    div[data-testid="stMetricValue"] {
-        color: #202a3d;
-        font-family: 'Space Grotesk', sans-serif;
-    }
-
-    .status-pill {
-        display: inline-block;
-        background: #e8f8ef;
-        color: #167545;
-        border-radius: 20px;
-        padding: 5px 10px;
-        font-size: 11px;
-        font-weight: 700;
-    }
-
+    /* Empty state */
     .empty-state {
-        background: white;
-        border: 1px dashed #d6dbea;
-        border-radius: 16px;
-        padding: 30px;
-        text-align: center;
-        color: #68758b;
+        background: var(--surface); border: 1px dashed #cfd6e0; border-radius: 12px;
+        padding: 28px 24px; text-align: center; margin-bottom: 18px;
+    }
+    .empty-title { font-weight: 600; font-size: 16px; color: var(--ink); margin-bottom: 6px; }
+    .empty-copy { font-size: 14px; color: var(--muted); max-width: 520px; margin: 0 auto; line-height: 1.55; }
+
+    /* Metrics */
+    div[data-testid="stMetric"] {
+        background: var(--surface); border: 1px solid var(--line);
+        border-radius: 10px; padding: 14px 16px;
+    }
+    div[data-testid="stMetricLabel"] p { color: var(--muted); font-size: 13px; }
+    div[data-testid="stMetricValue"] { color: var(--ink); font-weight: 600; }
+
+    /* Bordered containers */
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        background: var(--surface); border-color: var(--line); border-radius: 12px;
     }
 
-    .empty-state-title {
-        color: #202a3d;
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 18px;
-        font-weight: 700;
-        margin-bottom: 7px;
-    }
+    /* Tabs */
+    button[data-baseweb="tab"] { font-weight: 500; }
 
-    .stButton button, .stDownloadButton button {
-        border-radius: 10px;
-        font-weight: 600;
-    }
-
+    /* Chat */
     .stChatMessage {
-        border: 1px solid #e9edf4;
-        border-radius: 14px;
-        background: white;
+        background: var(--surface); border: 1px solid var(--line);
+        border-radius: 12px; padding: 14px 16px;
+    }
+    [data-testid="stChatInput"] { border-radius: 12px; }
+
+    /* Buttons */
+    .stButton button, .stDownloadButton button {
+        border-radius: 8px; font-weight: 500; border: 1px solid var(--line);
+        transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .stButton button:hover, .stDownloadButton button:hover {
+        border-color: var(--accent); color: var(--accent);
+    }
+    .stButton button[kind="primary"],
+    .stButton button[data-testid="stBaseButton-primary"] {
+        background: var(--accent); color: #fff; border-color: var(--accent);
+    }
+    .stButton button[kind="primary"]:hover,
+    .stButton button[data-testid="stBaseButton-primary"]:hover {
+        background: #0b5f58; border-color: #0b5f58; color: #fff;
     }
 
-    [data-testid="stChatInput"] {
-        border-color: #dfe4ee;
-    }
+    hr { border-color: var(--line); }
 
-    hr {
-        border-color: #e7ebf2;
-    }
-
-    footer {
-        visibility: hidden;
+    @media (prefers-reduced-motion: reduce) {
+        * { transition: none !important; animation: none !important; }
     }
     </style>
     """,
@@ -297,35 +196,81 @@ st.markdown(
 # --------------------------------------------------
 # Session state
 # --------------------------------------------------
+# repositories maps "owner/repo" to:
+#   {"url": str, "analysis": dict, "messages": list}
 
-if "indexed_repository" not in st.session_state:
-    st.session_state.indexed_repository = None
+DEFAULTS = {
+    "repositories": {},
+    "active_repository": None,
+    "active_page": PAGE_OVERVIEW,
+    "pending_question": None,
+}
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+for key, value in DEFAULTS.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
 
-if "repository_analysis" not in st.session_state:
-    st.session_state.repository_analysis = None
 
-if "active_page" not in st.session_state:
-    st.session_state.active_page = "Overview"
+def get_active_repository():
+    return st.session_state.repositories.get(st.session_state.active_repository)
+
+
+def go_to_chat():
+    st.session_state.active_page = PAGE_CHAT
+
+
+def switch_repository():
+    st.session_state.active_repository = st.session_state.repository_picker
+
+
+def clear_chat():
+    repository = get_active_repository()
+    if repository:
+        repository["messages"] = []
+        st.toast("Chat cleared")
+
+
+def queue_question(question):
+    st.session_state.pending_question = question
 
 
 # --------------------------------------------------
-# API helpers (existing backend endpoints)
+# Backend helpers
 # --------------------------------------------------
 
-def extract_repository_name(repo_url):
-    parsed_url = urlparse(repo_url)
-    parts = parsed_url.path.strip("/").split("/")
+@st.cache_data(ttl=15, show_spinner=False)
+def backend_is_online():
+    try:
+        response = requests.get(f"{API_BASE_URL}/openapi.json", timeout=2)
+        return response.status_code < 500
+    except requests.exceptions.RequestException:
+        return False
 
-    if len(parts) >= 2:
-        return f"{parts[0]}/{parts[1]}"
 
-    return None
+def normalize_repository_url(raw_url):
+    """Return (clean_url, 'owner/repo') for a GitHub URL, or (None, None)."""
+    parsed = urlparse(raw_url.strip())
+
+    if parsed.scheme not in ("http", "https"):
+        return None, None
+    if parsed.netloc.lower() not in ("github.com", "www.github.com"):
+        return None, None
+
+    parts = [part for part in parsed.path.split("/") if part]
+    if len(parts) < 2:
+        return None, None
+
+    owner = parts[0]
+    repo = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
+    if not owner or not repo:
+        return None, None
+
+    return f"https://github.com/{owner}/{repo}", f"{owner}/{repo}"
 
 
-def analyze_repository(repo_url):
+@st.cache_data(ttl=3600, show_spinner=False)
+def analyze_repository_cached(repo_url, nonce=0):
+    """Cached for an hour per URL. Pass a new nonce to force a fresh analysis."""
     response = requests.post(
         f"{API_BASE_URL}/analyze-repo",
         json={"repo_url": repo_url},
@@ -349,10 +294,53 @@ def ask_project_question(question, repository):
     return response.json()
 
 
-def render_page_header(eyebrow, title, subtitle):
+def describe_error(error):
+    """Turn a request exception into a message that says what to do next."""
+    if isinstance(error, requests.exceptions.ConnectionError):
+        return f"Can't reach the backend at {API_BASE_URL}. Start the FastAPI server and try again."
+    if isinstance(error, requests.exceptions.Timeout):
+        return "The backend took too long to respond. Try again, or ask a narrower question."
+    if isinstance(error, requests.exceptions.HTTPError) and error.response is not None:
+        try:
+            detail = error.response.json().get("detail")
+        except ValueError:
+            detail = None
+        status = error.response.status_code
+        return f"The backend returned an error ({status}): {detail or error.response.reason}"
+    return f"Something went wrong: {error}"
+
+
+def run_analysis(clean_url, fallback_name, force=False):
+    """Analyze a repository and store it. Call inside the sidebar context."""
+    try:
+        with st.spinner("Analyzing and indexing repository. This can take a few minutes."):
+            data = analyze_repository_cached(clean_url, time.time() if force else 0)
+    except requests.exceptions.RequestException as error:
+        st.error(describe_error(error))
+        return
+    except Exception as error:
+        st.error(f"Unexpected error: {error}")
+        return
+
+    name = data.get("repository") or fallback_name
+    existing = st.session_state.repositories.get(name)
+
+    st.session_state.repositories[name] = {
+        "url": clean_url,
+        "analysis": data,
+        "messages": existing["messages"] if existing else [],
+    }
+    st.session_state.active_repository = name
+    st.toast(f"{name} is ready")
+
+
+# --------------------------------------------------
+# UI helpers
+# --------------------------------------------------
+
+def render_page_header(title, subtitle):
     st.markdown(
         f"""
-        <div class="eyebrow">{eyebrow}</div>
         <h1 class="page-title">{title}</h1>
         <div class="page-subtitle">{subtitle}</div>
         """,
@@ -360,11 +348,85 @@ def render_page_header(eyebrow, title, subtitle):
     )
 
 
-def render_sources(sources):
-    if sources:
-        with st.expander("View source files"):
-            for source in sources:
-                st.markdown(f"- `{source}`")
+def render_section_title(text):
+    st.markdown(f'<div class="section-title">{text}</div>', unsafe_allow_html=True)
+
+
+def source_link(source, base_url):
+    """Build a GitHub URL for a source path returned by the backend."""
+    path = str(source).strip()
+
+    if path.startswith(("http://", "https://")):
+        return path
+
+    while path.startswith("./"):
+        path = path[2:]
+    path = path.lstrip("/")
+
+    return f"{base_url}/blob/HEAD/{quote(path, safe='/')}"
+
+
+def render_sources(sources, base_url):
+    if not sources:
+        return
+    unique_sources = list(dict.fromkeys(sources))
+    with st.expander(f"Source files ({len(unique_sources)})"):
+        for source in unique_sources:
+            st.markdown(f"- [`{source}`]({source_link(source, base_url)})")
+
+
+def format_label(key):
+    return str(key).replace("_", " ").strip().capitalize()
+
+
+def is_empty(value):
+    return value is None or value == "" or value == [] or value == {}
+
+
+def render_value(value, depth=0):
+    """Render nested analysis data as readable text instead of raw JSON."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if is_empty(item):
+                continue
+            label = format_label(key)
+            if isinstance(item, (dict, list)):
+                st.markdown(f"**{label}**")
+                render_value(item, depth + 1)
+            else:
+                st.markdown(f"**{label}**  \n{item}")
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, (dict, list)):
+                render_value(item, depth + 1)
+                st.divider()
+            else:
+                st.markdown(f"- {item}")
+    else:
+        st.write(value)
+
+
+def format_count(value):
+    return f"{value:,}" if isinstance(value, int) else (value if value is not None else "N/A")
+
+
+def build_transcript(name, repository):
+    lines = [f"# Chat about {name}", ""]
+    for message in repository["messages"]:
+        speaker = "You" if message["role"] == "user" else "Assistant"
+        lines.append(f"**{speaker}**")
+        lines.append("")
+        lines.append(message["content"])
+        sources = message.get("sources") or []
+        if sources:
+            lines.append("")
+            lines.append("Sources:")
+            lines.extend(
+                f"- [`{source}`]({source_link(source, repository['url'])})"
+                for source in dict.fromkeys(sources)
+            )
+        lines.append("")
+    return "\n".join(lines)
 
 
 # --------------------------------------------------
@@ -375,255 +437,255 @@ with st.sidebar:
     st.markdown(
         """
         <div class="brand">
-            <div class="brand-mark">AI</div>
+            <div class="brand-mark">PA</div>
             <div>
                 <div class="brand-name">Project Assistant</div>
-                <div class="brand-caption">Your AI development workspace</div>
+                <div class="brand-caption">Ask questions about any GitHub repository</div>
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    st.markdown("#### WORKSPACE")
-
-    selected_page = st.radio(
+    st.radio(
         "Navigation",
-        ["Overview", "Project Chat"],
+        [PAGE_OVERVIEW, PAGE_CHAT],
+        key="active_page",
         label_visibility="collapsed",
-        index=0 if st.session_state.active_page == "Overview" else 1,
     )
-    st.session_state.active_page = selected_page
 
     st.divider()
 
-    st.markdown("#### REPOSITORY")
+    st.markdown('<div class="side-label">Add a repository</div>', unsafe_allow_html=True)
 
     repo_url = st.text_input(
         "GitHub repository URL",
         placeholder="https://github.com/owner/repository",
-        help="Paste a public GitHub repository URL to analyze it.",
+        label_visibility="collapsed",
+        help="Paste the URL of a public GitHub repository.",
     )
 
-    if st.button("Analyze repository", use_container_width=True):
+    if st.button("Analyze repository", type="primary", use_container_width=True):
+        clean_url, repository_name = normalize_repository_url(repo_url)
+
         if not repo_url.strip():
             st.error("Enter a GitHub repository URL first.")
-        elif not repo_url.startswith(("https://github.com/", "http://github.com/")):
-            st.error("Enter a valid GitHub repository URL.")
+        elif not clean_url:
+            st.error("Use a URL like https://github.com/owner/repository.")
         else:
-            try:
-                with st.spinner("Analyzing and indexing repository..."):
-                    data = analyze_repository(repo_url)
-                    repository_name = (
-                        data.get("repository")
-                        or extract_repository_name(repo_url)
-                    )
+            run_analysis(clean_url, repository_name)
 
-                    st.session_state.indexed_repository = repository_name
-                    st.session_state.repository_analysis = data
-                    st.session_state.messages = []
+    repositories = st.session_state.repositories
 
-                st.success("Repository is ready.")
-            except requests.exceptions.ConnectionError:
-                st.error("Cannot connect to FastAPI. Start the backend first.")
-            except requests.exceptions.RequestException as error:
-                st.error(f"Repository analysis failed: {error}")
-            except Exception as error:
-                st.error(f"Unexpected error: {error}")
+    if repositories:
+        names = list(repositories)
+        if st.session_state.active_repository not in repositories:
+            st.session_state.active_repository = names[-1]
 
-    if st.session_state.indexed_repository:
+        # Keep the picker in sync when the active repository changes elsewhere
+        st.session_state.repository_picker = st.session_state.active_repository
+
         st.divider()
-        st.markdown("**ACTIVE PROJECT**")
-        st.markdown(
-            f'<span class="status-pill">Ready to explore</span>',
-            unsafe_allow_html=True,
+        st.markdown('<div class="side-label">Repositories</div>', unsafe_allow_html=True)
+        st.selectbox(
+            "Active repository",
+            names,
+            key="repository_picker",
+            on_change=switch_repository,
+            label_visibility="collapsed",
         )
-        st.caption(st.session_state.indexed_repository)
-        if st.button("Clear chat history", use_container_width=True):
-            st.session_state.messages = []
+
+        active = get_active_repository()
+
+        if st.button("Re-analyze", use_container_width=True, help="Ignore the cached result and index the repository again."):
+            run_analysis(active["url"], st.session_state.active_repository, force=True)
             st.rerun()
+
+        if active["messages"]:
+            st.button("Clear chat", on_click=clear_chat, use_container_width=True)
+            st.download_button(
+                "Export chat",
+                data=build_transcript(st.session_state.active_repository, active),
+                file_name="project-chat.md",
+                mime="text/markdown",
+                use_container_width=True,
+            )
     else:
         st.caption("No repository indexed yet.")
+
+    st.divider()
+    online = backend_is_online()
+    dot_class = "dot-on" if online else "dot-off"
+    status_text = "Backend connected" if online else "Backend unreachable"
+    st.markdown(
+        f'<div class="status"><span class="dot {dot_class}"></span>{status_text}</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(API_BASE_URL)
 
 
 # --------------------------------------------------
 # Overview page
 # --------------------------------------------------
 
-if st.session_state.active_page == "Overview":
+active_name = st.session_state.active_repository
+active_repository = get_active_repository()
+
+if st.session_state.active_page == PAGE_OVERVIEW:
     render_page_header(
-        "DEVELOPER WORKSPACE",
         "Project overview",
-        "Understand your repository, explore its structure, and ask questions about your code.",
+        "Index a GitHub repository, review what was found, and ask questions answered from the source code.",
     )
 
-    st.markdown(
-        """
-        <div class="hero">
-            <div class="hero-kicker">AI-powered repository intelligence</div>
-            <div class="hero-title">Understand your codebase faster.</div>
-            <div class="hero-copy">
-                Connect a GitHub repository to analyze its contents, inspect project
-                information, and get answers grounded in your source code.
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    if active_repository:
+        data = active_repository["analysis"]
 
-    if st.session_state.repository_analysis:
-        data = st.session_state.repository_analysis
-
-        st.markdown('<div class="section-heading">Repository insights</div>', unsafe_allow_html=True)
-        st.caption(f"Active repository: {st.session_state.indexed_repository}")
-
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            st.metric("Files downloaded", data.get("files_downloaded", "N/A"))
-        with col2:
-            st.metric("Total chunks", data.get("total_chunks", "N/A"))
-        with col3:
-            st.metric("Chunks stored", data.get("chunks_stored", "N/A"))
-
+        st.markdown(f'<span class="chip">{active_name}</span>', unsafe_allow_html=True)
         st.markdown("")
-        left, right = st.columns([1.35, 1])
 
-        with left:
-            st.markdown('<div class="section-heading">Project analysis</div>', unsafe_allow_html=True)
+        summary_tab, analysis_tab, raw_tab = st.tabs(["Summary", "Analysis", "Raw data"])
+
+        with summary_tab:
+            col1, col2, col3 = st.columns(3)
+            col1.metric("Files downloaded", format_count(data.get("files_downloaded")))
+            col2.metric("Total chunks", format_count(data.get("total_chunks")))
+            col3.metric("Chunks stored", format_count(data.get("chunks_stored")))
+
+            render_section_title("Next step")
             with st.container(border=True):
-                project_analysis = data.get("project_analysis", {})
-                if project_analysis:
-                    st.json(project_analysis)
-                else:
-                    st.info("No project analysis details were returned.")
-
-        with right:
-            st.markdown('<div class="section-heading">Continue exploring</div>', unsafe_allow_html=True)
-            with st.container(border=True):
-                st.markdown("**Ask questions about your code**")
-                st.write("Explore functions, architecture, authentication, databases, and project behaviour.")
-                if st.button("Open project chat", type="primary", use_container_width=True):
-                    st.session_state.active_page = "Project Chat"
-                    st.rerun()
-    else:
-        st.markdown('<div class="section-heading">What you can do</div>', unsafe_allow_html=True)
-        cards = st.columns(3)
-
-        features = [
-            ("01", "Analyze a repository", "Index a GitHub project and prepare its code for AI-powered exploration."),
-            ("02", "Understand your code", "Ask questions about files, functions, architecture, and implementation."),
-            ("03", "Explore with context", "Review answers alongside the source files used to generate them."),
-        ]
-
-        for column, feature in zip(cards, features):
-            with column:
-                st.markdown(
-                    f"""
-                    <div class="feature-card">
-                        <div class="feature-icon">{feature[0]}</div>
-                        <div class="feature-title">{feature[1]}</div>
-                        <div class="feature-copy">{feature[2]}</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
+                st.markdown("**Ask about the code**")
+                st.write(
+                    "Ask about architecture, functions, API routes, authentication, "
+                    "or how the database is used."
+                )
+                st.button(
+                    "Open project chat",
+                    type="primary",
+                    on_click=go_to_chat,
                 )
 
-        st.markdown("")
-        st.info("To begin, paste a GitHub repository URL in the sidebar and select **Analyze repository**.")
+        with analysis_tab:
+            with st.container(border=True):
+                project_analysis = data.get("project_analysis")
+                if project_analysis:
+                    render_value(project_analysis)
+                else:
+                    st.info("The backend returned no project analysis for this repository.")
+
+        with raw_tab:
+            st.json(data)
+    else:
+        render_section_title("How it works")
+        steps = [
+            ("1", "Add a repository", "Paste a public GitHub URL in the sidebar."),
+            ("2", "Analyze it", "Select Analyze repository. The code is downloaded and indexed."),
+            ("3", "Ask questions", "Open Project chat and get answers with the source files used."),
+        ]
+        for column, (index, title, copy) in zip(st.columns(3, gap="medium"), steps):
+            with column:
+                with st.container(border=True):
+                    st.markdown(
+                        f"""
+                        <div class="step-index">{index}</div>
+                        <div class="step-title">{title}</div>
+                        <div class="step-copy">{copy}</div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
 
 
 # --------------------------------------------------
 # Project chat page
 # --------------------------------------------------
 
-elif st.session_state.active_page == "Project Chat":
+else:
     render_page_header(
-        "CODE ASSISTANT",
-        "Chat with your project",
-        "Ask questions about the indexed repository. Answers are generated using your project code.",
+        "Project chat",
+        "Answers are generated from the indexed repository, with the source files linked under each reply.",
     )
 
-    if not st.session_state.indexed_repository:
+    if not active_repository:
         st.markdown(
             """
             <div class="empty-state">
-                <div class="empty-state-title">Your workspace is waiting</div>
-                Analyze a GitHub repository from the sidebar before starting a conversation.
+                <div class="empty-title">No repository to chat about yet</div>
+                <div class="empty-copy">
+                    Paste a GitHub URL in the sidebar and select Analyze repository.
+                    Once it's indexed, you can ask questions here.
+                </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
     else:
-        st.markdown(
-            f'<span class="status-pill">Connected · {st.session_state.indexed_repository}</span>',
-            unsafe_allow_html=True,
-        )
+        messages = active_repository["messages"]
+        base_url = active_repository["url"]
+
+        st.markdown(f'<span class="chip">{active_name}</span>', unsafe_allow_html=True)
         st.markdown("")
 
-        if not st.session_state.messages:
+        if not messages:
             st.markdown(
                 """
                 <div class="empty-state">
-                    <div class="empty-state-title">What would you like to understand?</div>
-                    Ask about the architecture, a specific function, API routes, database logic,
-                    authentication, or how different files work together.
+                    <div class="empty-title">Ask your first question</div>
+                    <div class="empty-copy">
+                        Try one of these, or type your own below.
+                    </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
+            suggestion_columns = st.columns(2)
+            for index, suggestion in enumerate(SUGGESTED_QUESTIONS):
+                suggestion_columns[index % 2].button(
+                    suggestion,
+                    key=f"suggestion_{index}",
+                    use_container_width=True,
+                    on_click=queue_question,
+                    args=(suggestion,),
+                )
 
-        for message in st.session_state.messages:
+        for message in messages:
             with st.chat_message(message["role"]):
-                st.markdown(message["content"])
-                render_sources(message.get("sources", []))
+                if message.get("error"):
+                    st.error(message["content"])
+                else:
+                    st.markdown(message["content"])
+                    render_sources(message.get("sources", []), base_url)
 
-        question = st.chat_input("Ask a question about your repository...")
+        typed_question = st.chat_input(f"Ask a question about {active_name}")
+        question = typed_question or st.session_state.pending_question
+        st.session_state.pending_question = None
 
         if question:
-            repository = st.session_state.indexed_repository
-            st.session_state.messages.append({
-                "role": "user",
-                "content": question,
-            })
+            messages.append({"role": "user", "content": question})
 
             with st.chat_message("user"):
                 st.markdown(question)
 
             with st.chat_message("assistant"):
-                with st.spinner("Searching your code and preparing an answer..."):
+                with st.spinner("Searching the code and writing an answer..."):
                     try:
-                        result = ask_project_question(question, repository)
-                        answer = result.get("answer", "No answer was generated.")
+                        result = ask_project_question(question, active_name)
+                        answer = result.get("answer") or "No answer was generated for this question."
                         sources = result.get("sources", [])
 
                         st.markdown(answer)
-                        render_sources(sources)
+                        render_sources(sources, base_url)
 
-                        st.session_state.messages.append({
-                            "role": "assistant",
-                            "content": answer,
-                            "sources": sources,
-                        })
-                    except requests.exceptions.ConnectionError:
-                        error_message = (
-                            "Cannot connect to the backend. Check whether FastAPI is running."
+                        messages.append(
+                            {"role": "assistant", "content": answer, "sources": sources}
                         )
-                        st.error(error_message)
-                        st.session_state.messages.append({
-                            "role": "assistant",
-                            "content": error_message,
-                        })
                     except requests.exceptions.RequestException as error:
-                        error_message = f"Request failed: {error}"
+                        error_message = describe_error(error)
                         st.error(error_message)
-                        st.session_state.messages.append({
-                            "role": "assistant",
-                            "content": error_message,
-                        })
+                        messages.append(
+                            {"role": "assistant", "content": error_message, "error": True}
+                        )
                     except Exception as error:
                         error_message = f"Unexpected error: {error}"
                         st.error(error_message)
-                        st.session_state.messages.append({
-                            "role": "assistant",
-                            "content": error_message,
-                        })
+                        messages.append(
+                            {"role": "assistant", "content": error_message, "error": True}
+                        )
